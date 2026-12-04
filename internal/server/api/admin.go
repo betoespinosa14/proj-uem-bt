@@ -315,11 +315,16 @@ func (s *Server) updateScript(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	sc, err := s.store.GetScript(r.Context(), orgOf(r), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	if err := s.store.DeleteScript(r.Context(), orgOf(r), id); err != nil {
 		fail(w, err)
 		return
 	}
-	s.record(r, "script.delete", "script", id, nil)
+	s.record(r, "script.delete", "script", id, map[string]any{"name": sc.Name, "used_by": len(sc.UsedBy)})
 	ok(w)
 }
 

@@ -3,7 +3,7 @@ title: FAQ: Scripts
 section: FAQ
 order: 40
 summary: The script library, running scripts on devices, which shells work on which OS, timeouts and output.
-reviewed: 2026-11-20
+reviewed: 2026-12-04
 ---
 
 ### What is the Script library?
@@ -57,8 +57,12 @@ No. The audit log records who ran what (`device.command.create`, including the s
 ### If I edit a library script, what happens to past and scheduled runs?
 
 - **Past runs** keep the exact script that ran: the body is copied into the command when it's sent.
-- **Scheduled tasks** refer to the script by ID, so they use the edited version from their next run.
-- **Deleting** a script makes tasks that use it fail until you update them. Past command history is kept.
+- **Scheduled tasks** and **compliance remediations** refer to the script by ID, so they use the edited version from their next run.
+- **Deleting** a script makes the tasks and rules that use it fail until you change them. Past command history is kept.
+
+### How do I see where a script is used?
+
+The **Used by** column in the Script library shows how many scheduled tasks and compliance rules run each script (for example "1 task · 1 rule"); hover it for their names. Opening a script that's in use lists them above the editor, and **Delete** lists them before you confirm. The `script.delete` audit entry records the script's name and how many tasks and rules used it. API: `used_by` on `GET /api/scripts`.
 
 ### What if the device is offline?
 

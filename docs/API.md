@@ -113,7 +113,8 @@ type Command = { id; device_id; device_name; type: CommandType; payload: object;
 - `GET /api/enrollment-tokens/{id}/install` → `{linux: string, macos: string, windows: string}`. These are ready-to-paste one-line install commands.
 
 ## Scripts
-`Script = {id, name, description, shell, body, timeout_seconds, created_at, updated_at}`
+`Script = {id, name, description, shell, body, timeout_seconds, created_at, updated_at, used_by: {kind: "task"|"rule", id, name}[]}`
+`used_by` lists the scheduled tasks and compliance rules whose action runs the script (tasks first, then rules, by name).
 - `GET/POST /api/scripts`, `GET/PATCH/DELETE /api/scripts/{id}` (scripts.write)
 
 ## Compliance

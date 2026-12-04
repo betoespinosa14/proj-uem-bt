@@ -477,7 +477,10 @@ export type Script = {
   timeout_seconds: number;
   created_at: string;
   updated_at: string;
+  /** Scheduled tasks and compliance rules whose action runs this script. */
+  used_by: ScriptUse[];
 };
+export type ScriptUse = { kind: "task" | "rule"; id: string; name: string };
 export type ScriptInput = Pick<Script, "name" | "description" | "shell" | "body" | "timeout_seconds">;
 
 export type ConditionOp =

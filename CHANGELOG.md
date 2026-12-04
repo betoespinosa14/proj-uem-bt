@@ -7,6 +7,23 @@ example, 2026.11.0 is the first release of November 2026. Each release is a git 
 report this version in the console. A build made between releases reports e.g. `2026.11.0-3-g60f25a5`: 3
 commits after 2026.11.0, at commit `60f25a5`.
 
+## 2026.11.56 (2026-12-04): Scripts: see where a script is used; search and shell filter
+
+Server and console; agents stay on 2026.11.51.
+
+### Added
+- **Where each script is used.** A "Used by" column shows how many scheduled tasks and compliance rules run the
+  script (hover for their names). Opening a script in use lists them above the editor, and Delete lists them before
+  you confirm. Scripts now return `used_by` in the API.
+- **Search and shell filter** above the Script library.
+- **A starting example in the empty script box** for the chosen shell (PowerShell, cmd, zsh, bash, sh).
+
+### Changed
+- **Confirmation dialogs no longer show an empty strip** between their text and buttons (all of them, not only
+  Scripts).
+- The `script.delete` audit entry records the script's name and how many tasks and rules used it.
+- Edit and Delete in the script table have hover labels and a little more space between them.
+
 ## 2026.11.55 (2026-11-20): Compliance: see which devices fail a rule, and why
 
 Server and console; agents stay on 2026.11.51.

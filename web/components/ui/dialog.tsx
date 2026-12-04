@@ -69,6 +69,8 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
   }, [open]);
 
   if (!open || !mounted) return null;
+  // A confirmation often has nothing but its title and text: don't draw an empty body between two lines.
+  const hasBody = children != null && children !== false && children !== "";
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center">
       <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px] animate-fade-in" onClick={() => onOpenChange(false)} />
@@ -96,8 +98,10 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
             <X />
           </Button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
+        {hasBody && <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>}
+        {footer && (
+          <div className={cn("flex flex-wrap justify-end gap-2 px-5 py-3", hasBody && "border-t border-border")}>{footer}</div>
+        )}
       </div>
     </div>,
     document.body,

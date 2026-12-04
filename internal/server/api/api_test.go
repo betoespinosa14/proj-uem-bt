@@ -1423,3 +1423,51 @@ func TestTelemetryClampAndBuckets(t *testing.T) {
 		t.Fatal("7d no-battery bucket should have a null battery")
 	}
 }
+
+func TestScriptUsedBy(t *testing.T) {
+	e := setup(t)
+	a := e.signup(t, "Scripts")
+	var used, spare idResp
+	a.do("POST", "/api/scripts", map[string]any{"name": "Used", "shell": "sh", "body": "id"}, 201, &used)
+	a.do("POST", "/api/scripts", map[string]any{"name": "Spare", "shell": "sh", "body": "id"}, 201, &spare)
+	run := map[string]any{"type": "run_script", "payload": map[string]any{"script_id": used.ID}}
+	a.do("POST", "/api/tasks", map[string]any{"name": "Nightly", "cron": "0 2 * * *",
+		"target": map[string]any{"all": true, "group_id": nil, "device_ids": []string{}}, "action": run}, 201, nil)
+	a.do("POST", "/api/compliance/rules", map[string]any{"name": "FW", "severity": "low",
+		"conditions": []map[string]any{{"field": "security.firewall_enabled", "op": "is_true", "value": nil}},
+		"actions":    map[string]any{"alert": false, "webhook": false, "tag": nil, "command": run}}, 201, nil)
+
+	type use struct{ Kind, ID, Name string }
+	var one struct {
+		UsedBy []use `json:"used_by"`
+	}
+	a.do("GET", "/api/scripts/"+used.ID, nil, 200, &one)
+	if len(one.UsedBy) != 2 || one.UsedBy[0].Kind != "task" || one.UsedBy[0].Name != "Nightly" || one.UsedBy[1].Kind != "rule" || one.UsedBy[1].Name != "FW" {
+		t.Fatalf("used_by = %+v", one.UsedBy)
+	}
+	var list struct {
+		Items []struct {
+			Name   string
+			UsedBy []use `json:"used_by"`
+		}
+	}
+	a.do("GET", "/api/scripts", nil, 200, &list)
+	for _, s := range list.Items {
+		if want := map[string]int{"Used": 2, "Spare": 0}[s.Name]; len(s.UsedBy) != want || s.UsedBy == nil {
+			t.Fatalf("%s used_by = %#v, want %d", s.Name, s.UsedBy, want)
+		}
+	}
+
+	// Deleting a script records its name and how many tasks and rules used it.
+	a.do("DELETE", "/api/scripts/"+used.ID, nil, 200, nil)
+	var log struct {
+		Items []struct {
+			Action  string
+			Details map[string]any
+		}
+	}
+	a.do("GET", "/api/audit?action=script.delete", nil, 200, &log)
+	if len(log.Items) != 1 || log.Items[0].Details["name"] != "Used" || log.Items[0].Details["used_by"] != float64(2) {
+		t.Fatalf("script.delete audit = %+v", log.Items)
+	}
+}

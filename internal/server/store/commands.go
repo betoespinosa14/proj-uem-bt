@@ -134,11 +134,25 @@ func truncate(s string) string {
 
 // ---- Scripts ----
 
-const scriptCols = `id, name, description, shell, body, timeout_seconds, created_at, updated_at`
+// scriptCols ends with the tasks and compliance rules whose action runs the
+// script (by script_id in the action payload), so the console can warn
+// before a used script is changed or deleted.
+const scriptCols = `id, name, description, shell, body, timeout_seconds, created_at, updated_at,
+	(SELECT COALESCE(jsonb_agg(u ORDER BY u.kind DESC, lower(u.name)), '[]'::jsonb) FROM (
+		SELECT 'task' AS kind, t.id::text AS id, t.name FROM scheduled_tasks t
+		WHERE t.org_id = scripts.org_id AND t.action->>'type' = 'run_script'
+		  AND t.action->'payload'->>'script_id' = scripts.id::text
+		UNION ALL
+		SELECT 'rule', r.id::text, r.name FROM compliance_rules r
+		WHERE r.org_id = scripts.org_id AND r.actions->'command'->>'type' = 'run_script'
+		  AND r.actions->'command'->'payload'->>'script_id' = scripts.id::text) u)`
 
 func scanScript(r pgx.Row) (Script, error) {
 	var sc Script
-	err := r.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Shell, &sc.Body, &sc.TimeoutSeconds, &sc.CreatedAt, &sc.UpdatedAt)
+	err := r.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Shell, &sc.Body, &sc.TimeoutSeconds, &sc.CreatedAt, &sc.UpdatedAt, &sc.UsedBy)
+	if sc.UsedBy == nil {
+		sc.UsedBy = []ScriptUse{}
+	}
 	return sc, err
 }
 

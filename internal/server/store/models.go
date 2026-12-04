@@ -146,9 +146,17 @@ type Script struct {
 	Description    string    `json:"description"`
 	Shell          string    `json:"shell"`
 	Body           string    `json:"body"`
-	TimeoutSeconds int       `json:"timeout_seconds"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	TimeoutSeconds int         `json:"timeout_seconds"`
+	CreatedAt      time.Time   `json:"created_at"`
+	UpdatedAt      time.Time   `json:"updated_at"`
+	UsedBy         []ScriptUse `json:"used_by"`
+}
+
+// ScriptUse is a scheduled task or compliance rule whose action runs a script.
+type ScriptUse struct {
+	Kind string `json:"kind"` // "task" or "rule"
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type Condition struct {

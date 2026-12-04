@@ -33,6 +33,12 @@ func (s *Store) ListDeviceCommands(ctx context.Context, orgID, deviceID string) 
 	return s.listCommands(ctx, `c.org_id = $1 AND c.device_id = $2`, 200, orgID, deviceID)
 }
 
+// ListTaskRunCommands returns the commands created by a task's most recent run.
+func (s *Store) ListTaskRunCommands(ctx context.Context, orgID, taskID string) ([]Command, error) {
+	return s.listCommands(ctx, `c.org_id = $1 AND c.task_id = $2 AND c.created_at >= (
+		SELECT last_run_at FROM scheduled_tasks WHERE id = $2 AND org_id = $1)`, 1000, orgID, taskID)
+}
+
 func (s *Store) GetCommand(ctx context.Context, orgID, id string) (Command, error) {
 	c, err := scanCommand(s.Pool.QueryRow(ctx, commandSelect+` WHERE c.org_id = $1 AND c.id = $2`, orgID, id))
 	return c, mapErr(err)

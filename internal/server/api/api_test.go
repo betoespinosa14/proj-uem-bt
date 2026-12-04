@@ -1558,3 +1558,52 @@ func TestTaskScheduleAndRun(t *testing.T) {
 		t.Fatalf("task.run audit = %+v", log.Items)
 	}
 }
+
+func TestTaskFrequencyAndLastRun(t *testing.T) {
+	e := setup(t)
+	a, b := e.signup(t, "Freq"), e.signup(t, "Other")
+	all := map[string]any{"all": true, "group_id": nil, "device_ids": []string{}}
+	act := func(typ string) map[string]any { return map[string]any{"type": typ, "payload": map[string]any{}} }
+	task := func(name, cron, typ string, want int) {
+		a.do("POST", "/api/tasks", map[string]any{"name": name, "cron": cron, "timezone": "Asia/Manila", "target": all, "action": act(typ)}, want, nil)
+	}
+	task("Every minute", "* * * * *", "compliance_check", 400)
+	task("Every 2 min", "*/2 * * * *", "refresh_inventory", 400)
+	task("Two close", "0,3 9 * * *", "refresh_inventory", 400)
+	task("Every 10 min reboot", "*/10 * * * *", "reboot", 400)
+	task("Every 30 min lock", "*/30 * * * *", "lock", 400)
+	task("Every 10 min refresh", "*/10 * * * *", "refresh_inventory", 201)
+	task("Hourly reboot", "0 * * * *", "reboot", 201)
+	a.do("POST", "/api/tasks/preview", map[string]any{"cron": "*/10 * * * *", "timezone": "UTC", "action": "reboot"}, 400, nil)
+	var prev struct {
+		Next   []time.Time
+		MinGap int `json:"min_gap_seconds"`
+	}
+	a.do("POST", "/api/tasks/preview", map[string]any{"cron": "*/10 * * * *", "timezone": "UTC", "action": "run_script"}, 200, &prev)
+	if prev.MinGap != 600 || len(prev.Next) != 3 {
+		t.Fatalf("preview = %+v", prev)
+	}
+
+	// Last run lists only the latest run's commands.
+	var tok, script, st idResp
+	a.do("POST", "/api/enrollment-tokens", map[string]any{"description": "t"}, 201, &tok)
+	e.enroll(t, tok.Token)
+	a.do("POST", "/api/scripts", map[string]any{"name": "S", "shell": "sh", "body": "id"}, 201, &script)
+	a.do("POST", "/api/tasks", map[string]any{"name": "Run", "cron": "0 2 * * *", "timezone": "UTC", "target": all,
+		"action": map[string]any{"type": "run_script", "payload": map[string]any{"script_id": script.ID}}}, 201, &st)
+	var list struct {
+		Items []struct{ ID, Status, DeviceName string }
+	}
+	a.do("GET", "/api/tasks/"+st.ID+"/last-run", nil, 200, &list)
+	if len(list.Items) != 0 {
+		t.Fatalf("before any run: %+v", list.Items)
+	}
+	a.do("POST", "/api/tasks/"+st.ID+"/run", nil, 200, nil)
+	time.Sleep(20 * time.Millisecond)
+	a.do("POST", "/api/tasks/"+st.ID+"/run", nil, 200, nil)
+	a.do("GET", "/api/tasks/"+st.ID+"/last-run", nil, 200, &list)
+	if len(list.Items) != 1 || list.Items[0].Status != "queued" {
+		t.Fatalf("last run = %+v", list.Items)
+	}
+	b.do("GET", "/api/tasks/"+st.ID+"/last-run", nil, 404, nil)
+}

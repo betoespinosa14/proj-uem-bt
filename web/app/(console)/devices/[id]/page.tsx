@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -65,12 +65,16 @@ import { toast } from "@/components/toast";
 import { UsageExplorer } from "@/components/usage-explorer";
 import { DeviceUsageCard } from "@/components/device-usage-card";
 
+const DEVICE_TABS = ["overview", "hardware", "software", "usage", "network", "security", "compliance", "telemetry", "commands"];
+
 export default function DevicePage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const qc = useQueryClient();
   const can = useCan();
-  const [tab, setTab] = useState("overview");
+  const tabParam = useSearchParams().get("tab");
+  // ?tab=commands etc. opens a tab directly (used by Scheduled tasks → Last run).
+  const [tab, setTab] = useState(() => (tabParam && DEVICE_TABS.includes(tabParam) ? tabParam : "overview"));
   const [softwareView, setSoftwareView] = useState(0);
   const [action, setAction] = useState<CommandType | null>(null);
   const [editing, setEditing] = useState(false);
@@ -246,7 +250,7 @@ export default function DevicePage() {
             </span>
           )}
           <TabsList className="min-w-0">
-            {["overview", "hardware", "software", "usage", "network", "security", "compliance", "telemetry", "commands"].map((t) => (
+            {DEVICE_TABS.map((t) => (
               <TabsTrigger key={t} value={t}>
                 {titleCase(t)}
               </TabsTrigger>

@@ -164,6 +164,59 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 	return nil
 }
 
+// Limits on how often a task may run. Commands queue for offline devices, so
+// a too-frequent task piles up work, and a frequent reboot or lock makes the
+// devices unusable.
+const (
+	MinInterval           = 5 * time.Minute
+	MinDisruptiveInterval = time.Hour
+)
+
+// Disruptive reports whether an action interrupts the person using the device.
+func Disruptive(action string) bool {
+	return action == protocol.CmdReboot || action == protocol.CmdLock || action == protocol.CmdShutdown
+}
+
+// ShortestGap is the smallest time between consecutive runs over the next 10
+// runs (0 if it runs fewer than twice).
+func ShortestGap(cronExpr, tz string) (time.Duration, error) {
+	next, err := NextRuns(cronExpr, tz, time.Now(), 10)
+	if err != nil {
+		return 0, err
+	}
+	var gap time.Duration
+	for i := 1; i < len(next); i++ {
+		if d := next[i].Sub(next[i-1]); gap == 0 || d < gap {
+			gap = d
+		}
+	}
+	return gap, nil
+}
+
+// CheckFrequency refuses schedules that run too often for their action.
+func CheckFrequency(cronExpr, tz, action string) error {
+	gap, err := ShortestGap(cronExpr, tz)
+	if err != nil || gap == 0 {
+		return err
+	}
+	if gap < MinInterval {
+		return fmt.Errorf("tasks can run at most every 5 minutes; this schedule runs every %s", humanGap(gap))
+	}
+	if Disruptive(action) && gap < MinDisruptiveInterval {
+		return fmt.Errorf("a reboot or lock task can run at most once an hour; this schedule runs every %s", humanGap(gap))
+	}
+	return nil
+}
+
+func humanGap(d time.Duration) string {
+	if m := int(d.Minutes()); m == 1 {
+		return "minute"
+	} else if m < 60 {
+		return fmt.Sprintf("%d minutes", m)
+	}
+	return d.String()
+}
+
 // RunResult is what one run of a task did.
 type RunResult struct {
 	Devices int `json:"devices"` // devices the action was sent to (or checked)

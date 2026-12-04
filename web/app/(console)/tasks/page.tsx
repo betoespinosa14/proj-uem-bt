@@ -1,13 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CalendarClock, Info, Pencil, Play, Plus, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronRight, Info, Pencil, Play, Plus, Search, Trash2, X } from "lucide-react";
 import {
   api,
   OS_SHELLS,
   qk,
   shellRunsOn,
+  type Command,
   type Device,
   type Script,
   type Task,
@@ -16,7 +18,7 @@ import {
 } from "@/lib/api";
 import { useDebounced } from "@/lib/hooks";
 import { useCan } from "@/lib/session";
-import { cn, osLabel, relativeTime, titleCase } from "@/lib/utils";
+import { cn, formatDateTime, osLabel, relativeTime, titleCase } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
@@ -26,7 +28,8 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Segmented } from "@/components/ui/tabs";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { EmptyState, ErrorState, OsIcon, PageHeader } from "@/components/common";
+import { CommandStatusBadge, EmptyState, ErrorState, OsIcon, PageHeader } from "@/components/common";
+import { CommandOutput } from "@/components/commands";
 import { toast } from "@/components/toast";
 
 /** Times are in the task's own time zone (shown next to the cron box). */
@@ -118,11 +121,11 @@ function timeInZone(ts: string, timeZone: string) {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** "Windows", "macOS and Linux": the OSes that can run a shell. */
-function osesFor(shell: string) {
+function osesFor(shell: string, joiner = "and") {
   const names = Object.entries(OS_SHELLS)
     .filter(([, shells]) => shells.includes(shell as never))
     .map(([os]) => osLabel(os));
-  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? shell);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} ${joiner} ${names[names.length - 1]}` : (names[0] ?? shell);
 }
 
 export default function TasksPage() {
@@ -133,6 +136,7 @@ export default function TasksPage() {
   const groups = useQuery({ queryKey: qk.groups, queryFn: api.groups.list });
   const [editing, setEditing] = useState<Task | "new" | null>(null);
   const [deleting, setDeleting] = useState<Task | null>(null);
+  const [lastRunOf, setLastRunOf] = useState<{ task: Task; filter: RunFilter } | null>(null);
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: qk.tasks });
   const run = useMutation({
@@ -225,7 +229,7 @@ export default function TasksPage() {
                     </TD>
                     <TD className="hidden whitespace-nowrap md:table-cell">{targetLabel(t)}</TD>
                     <TD className="hidden text-xs lg:table-cell">
-                      <LastRun task={t} />
+                      <LastRun task={t} onOpen={(filter) => setLastRunOf({ task: t, filter })} />
                     </TD>
                     <TD className="hidden whitespace-nowrap text-xs text-muted-foreground sm:table-cell">
                       {t.enabled && t.next_run_at ? formatInZone(t.next_run_at, t.timezone) : t.enabled ? "—" : "Paused"}
@@ -269,6 +273,14 @@ export default function TasksPage() {
           )}
         </Card>
       )}
+      {lastRunOf && (
+        <LastRunDialog
+          task={lastRunOf.task}
+          initialFilter={lastRunOf.filter}
+          shell={scripts.data?.items.find((x) => x.id === lastRunOf.task.action.payload.script_id)?.shell}
+          onClose={() => setLastRunOf(null)}
+        />
+      )}
       {editing && <TaskDialog task={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       <ConfirmDialog
         open={!!deleting}
@@ -283,36 +295,203 @@ export default function TasksPage() {
   );
 }
 
-/** "Ran 2h ago" plus what happened: succeeded / failed / waiting / skipped. */
-function LastRun({ task: t }: { task: Task }) {
+type RunFilter = "all" | "failed" | "waiting" | "succeeded";
+const WAITING = ["queued", "sent", "running"];
+const FAILED = ["failed", "timeout", "cancelled"];
+const inFilter = (c: Command, f: RunFilter) =>
+  f === "all" || (f === "failed" ? FAILED.includes(c.status) : f === "waiting" ? WAITING.includes(c.status) : c.status === "succeeded");
+
+/** "Ran 2h ago" plus what happened. Each count opens the run's devices, filtered to it. */
+function LastRun({ task: t, onOpen }: { task: Task; onOpen: (f: RunFilter) => void }) {
   if (!t.last_run_at) return <span className="text-muted-foreground">Never run</span>;
   const r = t.last_run;
-  const parts: { text: string; className?: string }[] = [];
+  const parts: { text: string; className?: string; filter?: RunFilter }[] = [];
   if (r) {
     if (t.action.type === "compliance_check") {
       parts.push({ text: `Checked ${plural(r.devices, "device")}` });
     } else {
-      if (r.succeeded) parts.push({ text: `${r.succeeded} succeeded`, className: "text-success" });
-      if (r.failed) parts.push({ text: `${r.failed} failed`, className: "font-medium text-destructive" });
-      if (r.pending) parts.push({ text: `${r.pending} waiting` });
+      if (r.succeeded) parts.push({ text: `${r.succeeded} succeeded`, className: "text-success", filter: "succeeded" });
+      if (r.failed) parts.push({ text: `${r.failed} failed`, className: "font-medium text-destructive", filter: "failed" });
+      if (r.pending) parts.push({ text: `${r.pending} waiting`, filter: "waiting" });
       if (!r.devices) parts.push({ text: "Sent to no devices" });
     }
     if (r.skipped) parts.push({ text: `${r.skipped} skipped`, className: "text-muted-foreground" });
   }
+  const clickable = t.action.type !== "compliance_check" && !!r?.devices;
   return (
-    <div title={r?.skipped ? `${plural(r.skipped, "device")} skipped: their OS can't run this script.` : undefined}>
-      <p className="text-muted-foreground">Ran {relativeTime(t.last_run_at)}</p>
+    <div>
+      {clickable ? (
+        <button
+          type="button"
+          onClick={() => onOpen("all")}
+          className="inline-flex items-center gap-0.5 rounded text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          title="See each device's result"
+        >
+          Ran {relativeTime(t.last_run_at)}
+          <ChevronRight className="h-3 w-3" />
+        </button>
+      ) : (
+        <p className="text-muted-foreground">Ran {relativeTime(t.last_run_at)}</p>
+      )}
       {parts.length > 0 && (
         <p>
           {parts.map((p, i) => (
             <span key={p.text} className="whitespace-nowrap">
               {i > 0 && <span className="text-muted-foreground"> · </span>}
-              <span className={p.className}>{p.text}</span>
+              {p.filter && clickable ? (
+                <button
+                  type="button"
+                  onClick={() => onOpen(p.filter!)}
+                  className={cn(
+                    "rounded underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    p.className,
+                  )}
+                  title={`Show the ${p.text.replace(/^\d+ /, "")} devices`}
+                >
+                  {p.text}
+                </button>
+              ) : (
+                <span
+                  className={p.className}
+                  title={p.text.endsWith("skipped") ? "Their OS can't run this script, so it wasn't sent to them." : undefined}
+                >
+                  {p.text}
+                </span>
+              )}
             </span>
           ))}
         </p>
       )}
     </div>
+  );
+}
+
+/** Each device's result in the task's most recent run, with its output. */
+function LastRunDialog({
+  task,
+  initialFilter,
+  shell,
+  onClose,
+}: {
+  task: Task;
+  initialFilter: RunFilter;
+  shell?: string;
+  onClose: () => void;
+}) {
+  const [filter, setFilter] = useState<RunFilter>(initialFilter);
+  const [open, setOpen] = useState<string | null>(null);
+  const { data, isLoading, error } = useQuery({
+    queryKey: qk.taskLastRun(task.id),
+    queryFn: () => api.tasks.lastRun(task.id),
+    refetchInterval: (q) => (q.state.data?.items.some((c) => WAITING.includes(c.status)) ? 10_000 : false),
+  });
+  const all = (data?.items ?? []).slice().sort((a, b) => a.device_name.localeCompare(b.device_name));
+  const count = (f: RunFilter) => all.filter((c) => inFilter(c, f)).length;
+  const shown = all.filter((c) => inFilter(c, filter));
+  const skipped = task.last_run?.skipped ?? 0;
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Last run: ${task.name}`}
+      description={task.last_run_at ? `Started ${formatDateTime(task.last_run_at)}. Devices that were offline run it when they reconnect.` : undefined}
+      size="lg"
+      footer={
+        <Button variant="outline" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div className="space-y-3">
+        <Segmented
+          value={filter}
+          onChange={(f) => {
+            setFilter(f);
+            setOpen(null);
+          }}
+          options={[
+            { value: "all", label: `All ${count("all")}` },
+            { value: "failed", label: `Failed ${count("failed")}` },
+            { value: "waiting", label: `Waiting ${count("waiting")}` },
+            { value: "succeeded", label: `Succeeded ${count("succeeded")}` },
+          ]}
+        />
+        {error ? (
+          <ErrorState error={error} />
+        ) : isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <div className="max-h-[26rem] overflow-y-auto rounded-md border border-border">
+            <Table>
+              <THead>
+                <TR>
+                  <TH>Device</TH>
+                  <TH>Status</TH>
+                  <TH className="hidden sm:table-cell">Exit code</TH>
+                  <TH className="hidden sm:table-cell">Finished</TH>
+                  <TH className="w-8">
+                    <span className="sr-only">Output</span>
+                  </TH>
+                </TR>
+              </THead>
+              <TBody>
+                {shown.map((c) => (
+                  <Fragment key={c.id}>
+                    <TR className="cursor-pointer" onClick={() => setOpen(open === c.id ? null : c.id)}>
+                      <TD>
+                        <Link
+                          href={`/devices/${c.device_id}?tab=commands`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-medium text-primary underline-offset-2 hover:underline"
+                        >
+                          {c.device_name}
+                        </Link>
+                      </TD>
+                      <TD>
+                        <CommandStatusBadge status={c.status} />
+                      </TD>
+                      <TD className="hidden font-mono text-xs sm:table-cell">{c.exit_code ?? "—"}</TD>
+                      <TD className="hidden whitespace-nowrap text-xs text-muted-foreground sm:table-cell">
+                        {c.completed_at ? relativeTime(c.completed_at) : "—"}
+                      </TD>
+                      <TD>
+                        <button
+                          type="button"
+                          aria-expanded={open === c.id}
+                          aria-label={`${open === c.id ? "Hide" : "Show"} output for ${c.device_name}`}
+                          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                        >
+                          <ChevronRight className={cn("h-4 w-4 transition-transform", open === c.id && "rotate-90")} />
+                        </button>
+                      </TD>
+                    </TR>
+                    {open === c.id && (
+                      <TR>
+                        <TD colSpan={5} className="bg-muted/30">
+                          <CommandOutput cmd={c} />
+                        </TD>
+                      </TR>
+                    )}
+                  </Fragment>
+                ))}
+                {shown.length === 0 && (
+                  <TR>
+                    <TD colSpan={5} className="text-center text-sm text-muted-foreground">
+                      {all.length ? "No devices with this result." : "This run sent no commands."}
+                    </TD>
+                  </TR>
+                )}
+              </TBody>
+            </Table>
+          </div>
+        )}
+        {skipped > 0 && (
+          <p className="text-xs text-muted-foreground">
+            {plural(skipped, "device")} skipped: their OS can&apos;t run {shell ?? "this script"}.
+          </p>
+        )}
+      </div>
+    </Dialog>
   );
 }
 
@@ -340,8 +519,8 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
 
   const debouncedCron = useDebounced(cron.trim(), 300);
   const preview = useQuery({
-    queryKey: ["taskPreview", debouncedCron, timezone],
-    queryFn: () => api.tasks.preview(debouncedCron, timezone),
+    queryKey: ["taskPreview", debouncedCron, timezone, actionType],
+    queryFn: () => api.tasks.preview(debouncedCron, timezone, actionType),
     enabled: debouncedCron !== "",
     retry: false,
     staleTime: 30_000,
@@ -357,6 +536,26 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
       : targetKind === "group"
         ? allDevices.filter((d) => groupId && d.group_id === groupId)
         : allDevices.filter((d) => deviceIds.includes(d.id));
+  // Specific devices where none can run the chosen script: saving would do nothing.
+  const noneCanRun =
+    targetKind === "devices" && !!script && targeted.length > 0 && targeted.every((d) => !shellRunsOn(script.shell, d.os_family));
+
+  // Reboot/lock tasks, and anything that runs more than once an hour, need an explicit tick.
+  const gapMin = previewSettled && preview.data ? Math.round(preview.data.min_gap_seconds / 60) : 0;
+  const disruptive = actionType === "reboot" || actionType === "lock";
+  const frequent = gapMin > 0 && gapMin < 60;
+  const willRunOn = script ? targeted.filter((d) => shellRunsOn(script.shell, d.os_family)).length : targeted.length;
+  const summary = describeCron(cron);
+  const when = summary ? summary.charAt(0).toLowerCase() + summary.slice(1) : "on this schedule";
+  const confirmText = disruptive
+    ? `Yes, ${actionType === "reboot" ? "reboot" : "lock"} ${targetKind === "all" ? "all " : ""}${plural(willRunOn, "device")} ${when} (${timezone}).`
+    : frequent
+      ? `Yes, run this every ${gapMin} minutes on ${plural(willRunOn, "device")}.`
+      : "";
+  const confirmSig = `${confirmText}|${cron.trim()}|${actionType}|${targetKind}|${groupId}|${deviceIds.join(",")}`;
+  const [confirmedSig, setConfirmedSig] = useState("");
+  const needsConfirm = (disruptive || frequent) && !cronInvalid;
+  const confirmed = !needsConfirm || confirmedSig === confirmSig;
 
   const save = useMutation({
     mutationFn: () => {
@@ -388,7 +587,9 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
     !cronInvalid &&
     (actionType !== "run_script" || scriptId) &&
     (targetKind !== "group" || groupId) &&
-    (targetKind !== "devices" || deviceIds.length > 0);
+    (targetKind !== "devices" || deviceIds.length > 0) &&
+    !noneCanRun &&
+    confirmed;
 
   return (
     <Dialog
@@ -487,8 +688,25 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
           {targetKind === "devices" && (
             <DevicePicker devices={allDevices} loading={devices.isLoading} selected={deviceIds} onChange={setDeviceIds} script={script} />
           )}
-          {script && <ShellNote script={script} targeted={targeted} />}
+          {script && <ShellNote script={script} targeted={targeted} blocking={noneCanRun} />}
         </div>
+        {needsConfirm && previewSettled && (
+          <label className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+            <Checkbox
+              className="mt-0.5"
+              checked={confirmedSig === confirmSig}
+              onChange={(e) => setConfirmedSig(e.target.checked ? confirmSig : "")}
+            />
+            <span>
+              <span className="font-medium">{confirmText}</span>
+              <span className="block text-xs text-muted-foreground">
+                {disruptive
+                  ? "People using these devices are interrupted. Devices that are off run it when they next connect."
+                  : "Each run queues a command for every target; devices that are off get them all when they reconnect."}
+              </span>
+            </span>
+          </label>
+        )}
         <label className="flex items-center gap-3 text-sm">
           <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Task enabled" /> Enabled
         </label>
@@ -526,14 +744,14 @@ function SchedulePreview({
       <p id={id} className="flex items-start gap-1.5 text-xs text-destructive" role="alert">
         <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
         <span>
-          {msg.replace(/^invalid cron expression: /i, "This schedule isn't valid: ")}. Use five fields: minute hour day month weekday.
+          {/^invalid cron expression: /i.test(msg)
+            ? `${msg.replace(/^invalid cron expression: /i, "This schedule isn't valid: ")}. Use five fields: minute hour day month weekday.`
+            : `${msg.charAt(0).toUpperCase()}${msg.slice(1)}.`}
         </span>
       </p>
     );
   }
   const summary = describeCron(cron);
-  const gapMin = next?.[0] && next[1] ? Math.round((Date.parse(next[1]) - Date.parse(next[0])) / 60000) : null;
-  const frequent = gapMin != null && gapMin < 60;
   const otherZone = timezone !== localZone;
   return (
     <div id={id} className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs" aria-live="polite">
@@ -560,34 +778,41 @@ function SchedulePreview({
           "Working out the next runs…"
         )}
       </p>
-      {frequent && (
-        <p className="mt-1 flex items-center gap-1.5 font-medium text-warning">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          Runs {gapMin === 1 ? "every minute" : `every ${gapMin} minutes`}. Check that this is what you want.
-        </p>
-      )}
     </div>
   );
 }
 
 /** Which targeted devices will be skipped because their OS can't run the script's shell. */
-function ShellNote({ script, targeted }: { script: Script; targeted: Device[] }) {
+function ShellNote({ script, targeted, blocking }: { script: Script; targeted: Device[]; blocking?: boolean }) {
   const skipped = targeted.filter((d) => !shellRunsOn(script.shell, d.os_family));
   if (!targeted.length || !skipped.length) return null;
   const none = skipped.length === targeted.length;
   const skippedOs = [...new Set(skipped.map((d) => osLabel(d.os_family)))].join(" and ");
   return (
-    <p className={cn("mt-2 flex items-start gap-1.5 text-xs", none ? "text-warning" : "text-muted-foreground")}>
+    <p
+      className={cn("mt-2 flex items-start gap-1.5 text-xs", blocking ? "text-destructive" : none ? "text-warning" : "text-muted-foreground")}
+      role={blocking ? "alert" : undefined}
+    >
       {none ? <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> : <Info className="mt-px h-3.5 w-3.5 shrink-0" />}
       <span>
         This {script.shell} script runs on {osesFor(script.shell)} only.{" "}
-        {none
-          ? `None of the ${plural(targeted.length, "device")} in this target can run it, so it would do nothing.`
-          : `${plural(skipped.length, `${skippedOs} device`)} in this target will be skipped.`}
+        {blocking
+          ? `None of the selected devices can run it. Pick at least one ${osesFor(script.shell, "or")} device.`
+          : none
+            ? `None of the ${plural(targeted.length, "device")} in this target can run it today, so it would do nothing until one joins.`
+            : `${plural(skipped.length, `${skippedOs} device`)} in this target will be skipped.`}
       </span>
     </p>
   );
 }
+
+const OS_FILTERS = [
+  { value: "all", label: "All" },
+  { value: "windows", label: "Windows" },
+  { value: "macos", label: "macOS" },
+  { value: "linux", label: "Linux" },
+] as const;
+type OsFilter = (typeof OS_FILTERS)[number]["value"];
 
 function DevicePicker({
   devices,
@@ -603,78 +828,115 @@ function DevicePicker({
   script?: Script;
 }) {
   const [q, setQ] = useState("");
+  const [os, setOs] = useState<OsFilter>("all");
   const needle = q.trim().toLowerCase();
-  const shown = needle
-    ? devices.filter((d) =>
-        [d.name, d.hostname, d.employee_name, d.group_name ?? "", osLabel(d.os_family)].some((v) => v?.toLowerCase().includes(needle)),
-      )
-    : devices;
+  // The OS is chosen with the chips; the search box matches names only, so "mac" doesn't catch "Macanip".
+  const shown = devices.filter(
+    (d) =>
+      (os === "all" || d.os_family === os) &&
+      (!needle || [d.name, d.hostname, d.employee_name, d.group_name ?? ""].some((v) => v?.toLowerCase().includes(needle))),
+  );
+  const filtering = !!needle || os !== "all";
   const sel = new Set(selected);
-  const allShownSelected = shown.length > 0 && shown.every((d) => sel.has(d.id));
+  const canPick = (d: Device) => !script || shellRunsOn(script.shell, d.os_family);
+  const pickable = shown.filter(canPick);
+  const shownSelected = shown.filter((d) => sel.has(d.id));
+  const allShownSelected = pickable.length > 0 && pickable.every((d) => sel.has(d.id));
+  const osCount = (v: OsFilter) => (v === "all" ? devices.length : devices.filter((d) => d.os_family === v).length);
   return (
     <div className="mt-3 rounded-md border border-border">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border p-2">
-        <div className="relative min-w-40 flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && q) {
-                e.stopPropagation();
-                setQ("");
-              }
-            }}
-            placeholder="Filter devices"
-            aria-label="Filter devices"
-            className="h-8 pl-8 pr-8 text-sm"
+      <div className="space-y-2 border-b border-border p-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-40 flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && q) {
+                  e.stopPropagation();
+                  setQ("");
+                }
+              }}
+              placeholder="Filter by name, employee or group"
+              aria-label="Filter devices"
+              className="h-8 pl-8 pr-8 text-sm"
+            />
+            {q && (
+              <button
+                type="button"
+                onClick={() => setQ("")}
+                aria-label="Clear filter"
+                title="Clear filter (Esc)"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <Segmented
+            value={os}
+            onChange={setOs}
+            options={OS_FILTERS.filter((o) => o.value === "all" || osCount(o.value) > 0).map((o) => ({
+              value: o.value,
+              label: `${o.label} ${osCount(o.value)}`,
+            }))}
           />
-          {q && (
-            <button
-              type="button"
-              onClick={() => setQ("")}
-              aria-label="Clear filter"
-              title="Clear filter (Esc)"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
-        <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">
-          {selected.length} of {devices.length} selected
-        </span>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={!shown.length || allShownSelected}
-          onClick={() => onChange([...new Set([...selected, ...shown.map((d) => d.id)])])}
-        >
-          {needle ? "Select shown" : "Select all"}
-        </Button>
-        <Button variant="ghost" size="sm" disabled={!selected.length} onClick={() => onChange([])}>
-          Clear
-        </Button>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="mr-auto text-xs tabular-nums text-muted-foreground" aria-live="polite">
+            <span className="font-medium text-foreground">{selected.length} selected</span>
+            {filtering && ` · ${shownSelected.length} of them shown`}
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={!pickable.length || allShownSelected}
+            onClick={() => onChange([...new Set([...selected, ...pickable.map((d) => d.id)])])}
+          >
+            {filtering ? `Select shown (${pickable.length})` : `Select all (${pickable.length})`}
+          </Button>
+          {filtering && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!shownSelected.length}
+              onClick={() => onChange(selected.filter((id) => !shown.some((d) => d.id === id)))}
+            >
+              Clear shown ({shownSelected.length})
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" disabled={!selected.length} onClick={() => onChange([])}>
+            Clear all ({selected.length})
+          </Button>
+        </div>
       </div>
       <div className="max-h-56 space-y-0.5 overflow-y-auto p-2">
         {shown.map((d) => {
-          const wrongOs = script && !shellRunsOn(script.shell, d.os_family);
+          const wrongOs = !canPick(d);
+          const checked = sel.has(d.id);
           return (
-            <label key={d.id} className="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-muted">
+            <label
+              key={d.id}
+              className={cn("flex items-center gap-2 rounded px-1 py-1 text-sm", wrongOs && !checked ? "cursor-not-allowed" : "hover:bg-muted")}
+              title={wrongOs ? `Can't run ${script?.shell} on ${osLabel(d.os_family)}` : undefined}
+            >
               <Checkbox
-                checked={sel.has(d.id)}
+                checked={checked}
+                // Wrong-OS devices can't be added; one already ticked (script changed later) can still be removed.
+                disabled={wrongOs && !checked}
                 onChange={(e) => onChange(e.target.checked ? [...selected, d.id] : selected.filter((x) => x !== d.id))}
               />
               <OsIcon os={d.os_family} className={cn(wrongOs && "opacity-50")} />
               <span className={cn("min-w-0 flex-1 truncate", wrongOs && "text-muted-foreground")}>{d.name}</span>
-              {wrongOs && <span className="shrink-0 text-xs text-muted-foreground">skipped: can&apos;t run {script.shell}</span>}
+              {wrongOs && <span className="shrink-0 text-xs text-muted-foreground">can&apos;t run {script?.shell}</span>}
             </label>
           );
         })}
         {loading && <p className="px-1 text-sm text-muted-foreground">Loading devices…</p>}
         {!loading && devices.length === 0 && <p className="px-1 text-sm text-muted-foreground">No devices enrolled.</p>}
         {!loading && devices.length > 0 && shown.length === 0 && (
-          <p className="px-1 text-sm text-muted-foreground">No devices match &ldquo;{q.trim()}&rdquo;.</p>
+          <p className="px-1 text-sm text-muted-foreground">No devices match these filters.</p>
         )}
       </div>
     </div>

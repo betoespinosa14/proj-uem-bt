@@ -885,7 +885,9 @@ export const api = {
     update: (id: string, b: Partial<TaskInput>) => patch<Task>(`/api/tasks/${enc(id)}`, b),
     remove: (id: string) => del<Ok>(`/api/tasks/${enc(id)}`),
     run: (id: string) => post<TaskRunResult>(`/api/tasks/${enc(id)}/run`),
-    preview: (cron: string, timezone: string) => post<{ next: string[] }>("/api/tasks/preview", { cron, timezone }),
+    preview: (cron: string, timezone: string, action: string) =>
+      post<{ next: string[]; min_gap_seconds: number }>("/api/tasks/preview", { cron, timezone, action }),
+    lastRun: (id: string) => get<Items<Command>>(`/api/tasks/${enc(id)}/last-run`),
   },
   alerts: {
     list: (status?: "open" | "resolved") => get<Items<Alert>>("/api/alerts", { status }),
@@ -975,6 +977,7 @@ export const qk = {
   complianceRules: ["compliance", "rules"] as const,
   ruleViolations: (id: string) => ["compliance", "rules", id, "violations"] as const,
   tasks: ["tasks"] as const,
+  taskLastRun: (id: string) => ["tasks", id, "last-run"] as const,
   alerts: (status?: string) => (status ? (["alerts", status] as const) : (["alerts"] as const)),
   audit: (f?: Omit<AuditFilters, "before_id">) => (f ? (["audit", f] as const) : (["audit"] as const)),
   users: ["users"] as const,

@@ -575,6 +575,9 @@ func (s *Server) applyTask(r *http.Request, req taskRequest, t *store.Task) erro
 	if err := scheduler.ValidateTimezone(t.Timezone); err != nil {
 		return badRequest(err.Error())
 	}
+	if err := scheduler.CheckFrequency(t.Cron, t.Timezone, t.Action.Type); err != nil {
+		return badRequest(err.Error())
+	}
 	switch {
 	case t.Target.All:
 	case t.Target.GroupID != nil && *t.Target.GroupID != "":
@@ -679,23 +682,41 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// previewTask checks a schedule and returns its next run times, so the
-// console can show when a task will run before it is saved.
+// taskLastRun lists the commands the task's most recent run created.
+func (s *Server) taskLastRun(w http.ResponseWriter, r *http.Request) {
+	t, err := s.store.GetTask(r.Context(), orgOf(r), chi.URLParam(r, "id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	list, err := s.store.ListTaskRunCommands(r.Context(), t.OrgID, t.ID)
+	items(w, list, err)
+}
+
+// previewTask checks a schedule and returns its next run times and the
+// shortest gap between runs, so the console can show when a task will run and
+// apply the same frequency limits as saving does.
 func (s *Server) previewTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Cron     string `json:"cron"`
 		Timezone string `json:"timezone"`
+		Action   string `json:"action"`
 	}
 	if err := decode(r, &req); err != nil {
 		fail(w, err)
 		return
 	}
-	next, err := scheduler.NextRuns(strings.TrimSpace(req.Cron), strings.TrimSpace(req.Timezone), time.Now(), 3)
+	cronExpr, tz := strings.TrimSpace(req.Cron), strings.TrimSpace(req.Timezone)
+	next, err := scheduler.NextRuns(cronExpr, tz, time.Now(), 3)
+	if err == nil {
+		err = scheduler.CheckFrequency(cronExpr, tz, req.Action)
+	}
 	if err != nil {
 		fail(w, badRequest(err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"next": next})
+	gap, _ := scheduler.ShortestGap(cronExpr, tz)
+	writeJSON(w, http.StatusOK, map[string]any{"next": next, "min_gap_seconds": int(gap.Seconds())})
 }
 
 // ---- Alerts ----

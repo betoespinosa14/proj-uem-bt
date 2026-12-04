@@ -7,6 +7,26 @@ example, 2026.11.0 is the first release of November 2026. Each release is a git 
 report this version in the console. A build made between releases reports e.g. `2026.11.0-3-g60f25a5`: 3
 commits after 2026.11.0, at commit `60f25a5`.
 
+## 2026.12.2 (2026-12-04): Scheduled tasks: last-run details, schedule limits, clearer device picker
+
+Server and console; agents stay on 2026.11.51.
+
+### Added
+- **See each device's result of a task's last run.** Click "Ran … ago" or a count (succeeded, failed, waiting) in
+  the Last run column: a list of devices with status, exit code and output, filtered to that result. New API
+  `GET /api/tasks/{id}/last-run`.
+- **Limits on how often a task runs:** at most every 5 minutes, and Reboot or Lock screen at most once an hour.
+- **A confirmation tick** before saving a Reboot or Lock screen task, or any task that runs more than once an hour.
+- **OS chips** (All, Windows, macOS, Linux) in the Specific devices list. The search box now matches names,
+  employees and groups only.
+- Device pages open on a given tab with `?tab=` (for example `?tab=commands`).
+
+### Changed
+- The Specific devices list says how many devices are selected and, while filtering, how many of them are shown.
+  **Clear shown** and **Clear all** replace the single Clear button.
+- Devices that can't run the chosen script can't be ticked, and Save stays off when none of the ticked devices can
+  run it.
+
 ## 2026.12.1 (2026-12-04): Scheduled tasks: local time zones, schedule preview, skipped devices, last-run results
 
 Server and console; agents stay on 2026.11.51. Includes database migration 00014.

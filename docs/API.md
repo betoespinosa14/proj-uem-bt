@@ -138,8 +138,10 @@ type Field = { field: string; label: string; type: "bool"|"number"|"string"|"ver
 - `POST /api/compliance/evaluate` → `{evaluated: number}`. This re-evaluates every device (compliance.write).
 
 ## Scheduled tasks
-`Task = {id, name, enabled, cron: string, target: {group_id: string|null, device_ids: string[], all: boolean}, action: {type: CommandType|"compliance_check", payload}, last_run_at: string|null, next_run_at: string|null, created_at}`
-- `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/{id}`, `POST /api/tasks/{id}/run` (tasks.write). Cron uses the standard 5-field format in UTC.
+`Task = {id, name, enabled, cron: string, timezone: string, target: {group_id: string|null, device_ids: string[], all: boolean}, action: {type: CommandType|"compliance_check", payload}, last_run_at: string|null, last_run: {devices, skipped, succeeded, failed, pending}|null, next_run_at: string|null, created_at}`
+- `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/{id}`, `POST /api/tasks/{id}/run` → `{devices, skipped}` (tasks.write). Cron uses the standard 5-field format, in the task's `timezone` (an IANA name such as `Asia/Manila`; `UTC` when left out).
+- `POST /api/tasks/preview` `{cron, timezone}` → `{next: string[]}` with the next 3 run times, or 400 with the reason the cron or zone is invalid (tasks.write).
+- A `run_script` task skips devices whose OS can't run the script's shell (Windows: powershell, cmd; macOS and Linux: zsh, bash, sh); `skipped` counts them. `last_run` counts the commands the last run created by status (`pending` = queued, sent or running); for `compliance_check`, `devices` is how many were checked. Commands a task created carry its `task_id`.
 
 ## App usage
 Recorded only while the org's `usage_tracking` is on, per user, per device-local day, and kept for 400 days.

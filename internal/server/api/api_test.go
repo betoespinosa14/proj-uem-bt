@@ -1471,3 +1471,90 @@ func TestScriptUsedBy(t *testing.T) {
 		t.Fatalf("script.delete audit = %+v", log.Items)
 	}
 }
+
+func TestTaskScheduleAndRun(t *testing.T) {
+	e := setup(t)
+	a := e.signup(t, "Tasks")
+	all := map[string]any{"all": true, "group_id": nil, "device_ids": []string{}}
+	check := map[string]any{"type": "compliance_check", "payload": map[string]any{}}
+
+	// Preview: next runs in the task's zone; bad expressions and zones are refused.
+	var prev struct{ Next []time.Time }
+	a.do("POST", "/api/tasks/preview", map[string]any{"cron": "0 2 * * *", "timezone": "Asia/Manila"}, 200, &prev)
+	if len(prev.Next) != 3 {
+		t.Fatalf("preview = %+v", prev)
+	}
+	manila, _ := time.LoadLocation("Asia/Manila")
+	for i, n := range prev.Next {
+		if l := n.In(manila); l.Hour() != 2 || l.Minute() != 0 || !n.After(time.Now()) {
+			t.Fatalf("next[%d] = %v (Manila %v)", i, n, l)
+		}
+	}
+	a.do("POST", "/api/tasks/preview", map[string]any{"cron": "61 * * * *", "timezone": "UTC"}, 400, nil)
+	a.do("POST", "/api/tasks/preview", map[string]any{"cron": "0 2 * * *", "timezone": "Mars/Base"}, 400, nil)
+	a.do("POST", "/api/tasks/preview", map[string]any{"cron": "CRON_TZ=UTC 0 2 * * *", "timezone": "UTC"}, 400, nil)
+	a.do("POST", "/api/tasks", map[string]any{"name": "Bad zone", "cron": "0 2 * * *", "timezone": "Mars/Base", "target": all, "action": check}, 400, nil)
+
+	// A task saved with a zone keeps it; one without a zone gets UTC.
+	var task struct {
+		ID        string
+		Timezone  string
+		NextRunAt *time.Time `json:"next_run_at"`
+	}
+	a.do("POST", "/api/tasks", map[string]any{"name": "Local", "cron": "0 2 * * *", "timezone": "Asia/Manila", "target": all, "action": check}, 201, &task)
+	if task.Timezone != "Asia/Manila" || task.NextRunAt == nil || task.NextRunAt.In(manila).Hour() != 2 {
+		t.Fatalf("task = %+v", task)
+	}
+	a.do("POST", "/api/tasks", map[string]any{"name": "Plain", "cron": "0 2 * * *", "target": all, "action": check}, 201, &task)
+	if task.Timezone != "UTC" || task.NextRunAt.UTC().Hour() != 2 {
+		t.Fatalf("task without zone = %+v", task)
+	}
+
+	// Run: a zsh script skips the Windows device and runs on the Linux one.
+	var tok, script idResp
+	a.do("POST", "/api/enrollment-tokens", map[string]any{"description": "t"}, 201, &tok)
+	lin, win := e.enroll(t, tok.Token), e.enroll(t, tok.Token)
+	if _, err := e.store.Pool.Exec(context.Background(), `UPDATE devices SET os_family = 'windows' WHERE id = $1`, win.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	a.do("POST", "/api/scripts", map[string]any{"name": "Z", "shell": "zsh", "body": "id"}, 201, &script)
+	var st idResp
+	a.do("POST", "/api/tasks", map[string]any{"name": "Zsh", "cron": "0 2 * * *", "timezone": "Asia/Manila", "target": all,
+		"action": map[string]any{"type": "run_script", "payload": map[string]any{"script_id": script.ID}}}, 201, &st)
+	var res struct{ Devices, Skipped int }
+	a.do("POST", "/api/tasks/"+st.ID+"/run", nil, 200, &res)
+	if res.Devices != 1 || res.Skipped != 1 {
+		t.Fatalf("run = %+v", res)
+	}
+	var cmds int
+	if err := e.store.Pool.QueryRow(context.Background(), `SELECT count(*) FROM commands WHERE task_id = $1 AND device_id = $2`, st.ID, lin.DeviceID).Scan(&cmds); err != nil || cmds != 1 {
+		t.Fatalf("commands linked to task = %d, %v", cmds, err)
+	}
+	type lastRun struct{ Devices, Skipped, Succeeded, Failed, Pending int }
+	var list struct {
+		Items []struct {
+			Name    string
+			LastRun *lastRun `json:"last_run"`
+		}
+	}
+	a.do("GET", "/api/tasks", nil, 200, &list)
+	for _, it := range list.Items {
+		switch it.Name {
+		case "Zsh":
+			if it.LastRun == nil || *it.LastRun != (lastRun{Devices: 1, Skipped: 1, Pending: 1}) {
+				t.Fatalf("Zsh last_run = %+v", it.LastRun)
+			}
+		default:
+			if it.LastRun != nil {
+				t.Fatalf("%s never ran but last_run = %+v", it.Name, it.LastRun)
+			}
+		}
+	}
+	var log struct {
+		Items []struct{ Details map[string]any }
+	}
+	a.do("GET", "/api/audit?action=task.run", nil, 200, &log)
+	if len(log.Items) != 1 || log.Items[0].Details["skipped_wrong_os"] != float64(1) {
+		t.Fatalf("task.run audit = %+v", log.Items)
+	}
+}

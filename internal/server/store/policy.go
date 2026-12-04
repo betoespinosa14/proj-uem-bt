@@ -121,19 +121,37 @@ func (s *Store) ListRuleViolations(ctx context.Context, orgID, ruleID string) ([
 
 // ---- Scheduled tasks ----
 
-const taskCols = `id, org_id, name, enabled, cron, target, action, last_run_at, created_at`
+// taskCols includes what the last run did. Command counts only cover commands
+// created by the task since its last run started.
+const taskCols = `id, org_id, name, enabled, cron, timezone, target, action, last_run_at, created_at,
+	last_run_devices, last_run_skipped,
+	(SELECT count(*) FILTER (WHERE c.status = 'succeeded') FROM commands c
+	  WHERE c.task_id = scheduled_tasks.id AND c.created_at >= scheduled_tasks.last_run_at),
+	(SELECT count(*) FILTER (WHERE c.status IN ('failed', 'timeout', 'cancelled')) FROM commands c
+	  WHERE c.task_id = scheduled_tasks.id AND c.created_at >= scheduled_tasks.last_run_at),
+	(SELECT count(*) FILTER (WHERE c.status IN ('queued', 'sent', 'running')) FROM commands c
+	  WHERE c.task_id = scheduled_tasks.id AND c.created_at >= scheduled_tasks.last_run_at)`
 
 func scanTask(r pgx.Row) (Task, error) {
 	var t Task
-	err := r.Scan(&t.ID, &t.OrgID, &t.Name, &t.Enabled, &t.Cron, &t.Target, &t.Action, &t.LastRunAt, &t.CreatedAt)
+	var devices, skipped *int
+	var ok, failed, pending int
+	err := r.Scan(&t.ID, &t.OrgID, &t.Name, &t.Enabled, &t.Cron, &t.Timezone, &t.Target, &t.Action, &t.LastRunAt, &t.CreatedAt,
+		&devices, &skipped, &ok, &failed, &pending)
 	if t.Target.DeviceIDs == nil {
 		t.Target.DeviceIDs = []string{}
+	}
+	if t.LastRunAt != nil && devices != nil {
+		t.LastRun = &TaskLastRun{Devices: *devices, Succeeded: ok, Failed: failed, Pending: pending}
+		if skipped != nil {
+			t.LastRun.Skipped = *skipped
+		}
 	}
 	return t, err
 }
 
 func (s *Store) ListTasks(ctx context.Context, orgID string) ([]Task, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+taskCols+` FROM scheduled_tasks WHERE org_id = $1 ORDER BY name`, orgID)
+	rows, err := s.Pool.Query(ctx, `SELECT `+taskCols+` FROM scheduled_tasks WHERE org_id = $1 ORDER BY lower(name)`, orgID)
 	return collect(rows, err, func(r pgx.Rows) (Task, error) { return scanTask(r) })
 }
 
@@ -150,15 +168,15 @@ func (s *Store) GetTask(ctx context.Context, orgID, id string) (Task, error) {
 
 func (s *Store) CreateTask(ctx context.Context, orgID string, t Task) (Task, error) {
 	out, err := scanTask(s.Pool.QueryRow(ctx, `
-		INSERT INTO scheduled_tasks (org_id, name, enabled, cron, target, action) VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING `+taskCols, orgID, t.Name, t.Enabled, t.Cron, t.Target, t.Action))
+		INSERT INTO scheduled_tasks (org_id, name, enabled, cron, timezone, target, action) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING `+taskCols, orgID, t.Name, t.Enabled, t.Cron, t.Timezone, t.Target, t.Action))
 	return out, mapErr(err)
 }
 
 func (s *Store) UpdateTask(ctx context.Context, orgID string, t Task) (Task, error) {
 	out, err := scanTask(s.Pool.QueryRow(ctx, `
-		UPDATE scheduled_tasks SET name = $3, enabled = $4, cron = $5, target = $6, action = $7
-		WHERE org_id = $1 AND id = $2 RETURNING `+taskCols, orgID, t.ID, t.Name, t.Enabled, t.Cron, t.Target, t.Action))
+		UPDATE scheduled_tasks SET name = $3, enabled = $4, cron = $5, timezone = $6, target = $7, action = $8
+		WHERE org_id = $1 AND id = $2 RETURNING `+taskCols, orgID, t.ID, t.Name, t.Enabled, t.Cron, t.Timezone, t.Target, t.Action))
 	return out, mapErr(err)
 }
 
@@ -166,8 +184,16 @@ func (s *Store) DeleteTask(ctx context.Context, orgID, id string) error {
 	return expectOne(s.Pool.Exec(ctx, `DELETE FROM scheduled_tasks WHERE org_id = $1 AND id = $2`, orgID, id))
 }
 
-func (s *Store) TouchTaskRun(ctx context.Context, id string, at time.Time) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE scheduled_tasks SET last_run_at = $2 WHERE id = $1`, id, at)
+// TouchTaskRun records when a run started and how many devices it covered.
+func (s *Store) TouchTaskRun(ctx context.Context, id string, at time.Time, devices, skipped int) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE scheduled_tasks SET last_run_at = $2, last_run_devices = $3, last_run_skipped = $4 WHERE id = $1`,
+		id, at, devices, skipped)
+	return err
+}
+
+// SetCommandTask links a command to the scheduled task that created it.
+func (s *Store) SetCommandTask(ctx context.Context, commandID, taskID string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE commands SET task_id = $2 WHERE id = $1`, commandID, taskID)
 	return err
 }
 

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Clock, Copy, RotateCw, TriangleAlert } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, qk, SHELLS, TERMINAL_COMMAND_STATUSES, type Command, type CommandRequest, type CommandType, type Shell } from "@/lib/api";
+import { api, qk, OS_SHELLS, SHELLS, TERMINAL_COMMAND_STATUSES, type Command, type CommandRequest, type CommandType, type Shell } from "@/lib/api";
 import { copyToClipboard, formatDateTime, titleCase } from "@/lib/utils";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
@@ -19,12 +19,6 @@ export function useAgentLatest() {
   return useQuery({ queryKey: qk.agentLatest, queryFn: api.agents.latest, staleTime: 5 * 60_000 });
 }
 
-/** Shells the agent can run on each OS (internal/agent/exec): no bash/sh/zsh on Windows, no cmd elsewhere. */
-const OS_SHELLS: Record<string, Shell[]> = {
-  windows: ["powershell", "cmd"],
-  macos: ["zsh", "bash", "sh"],
-  linux: ["bash", "sh", "zsh"],
-};
 const OS_NAME: Record<string, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
 
 const SCRIPT_HINT: Record<Shell, string> = {

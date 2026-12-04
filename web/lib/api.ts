@@ -396,6 +396,18 @@ export function agentOutdated(current: string | null | undefined, latest: string
 
 export type Shell = "bash" | "sh" | "zsh" | "powershell" | "cmd";
 export const SHELLS: Shell[] = ["bash", "sh", "zsh", "powershell", "cmd"];
+/** Shells the agent can run on each OS (internal/agent/exec): no bash/sh/zsh on Windows, no cmd elsewhere.
+ *  Same table as core.ShellRunsOn on the server, which skips other devices when a task runs. */
+export const OS_SHELLS: Record<string, Shell[]> = {
+  windows: ["powershell", "cmd"],
+  macos: ["zsh", "bash", "sh"],
+  linux: ["bash", "sh", "zsh"],
+};
+/** Whether a script in this shell can run on this OS. Unknown OS families get the benefit of the doubt. */
+export function shellRunsOn(shell: string, os: string): boolean {
+  const list = OS_SHELLS[os];
+  return !list || list.includes(shell as Shell);
+}
 
 export type RunScriptPayload =
   | { script_id: string }
@@ -557,13 +569,19 @@ export type Task = {
   name: string;
   enabled: boolean;
   cron: string;
+  /** IANA zone the cron runs in, e.g. "Asia/Manila". */
+  timezone: string;
   target: TaskTarget;
   action: { type: TaskActionType; payload: Record<string, unknown> };
   last_run_at: string | null;
+  /** What the last run did; null if it never ran. */
+  last_run: TaskLastRun | null;
   next_run_at: string | null;
   created_at: string;
 };
-export type TaskInput = Pick<Task, "name" | "enabled" | "cron" | "target" | "action">;
+export type TaskLastRun = { devices: number; skipped: number; succeeded: number; failed: number; pending: number };
+export type TaskRunResult = { devices: number; skipped: number };
+export type TaskInput = Pick<Task, "name" | "enabled" | "cron" | "timezone" | "target" | "action">;
 
 export type Alert = {
   id: string;
@@ -866,7 +884,8 @@ export const api = {
     create: (b: TaskInput) => post<Task>("/api/tasks", b),
     update: (id: string, b: Partial<TaskInput>) => patch<Task>(`/api/tasks/${enc(id)}`, b),
     remove: (id: string) => del<Ok>(`/api/tasks/${enc(id)}`),
-    run: (id: string) => post<unknown>(`/api/tasks/${enc(id)}/run`),
+    run: (id: string) => post<TaskRunResult>(`/api/tasks/${enc(id)}/run`),
+    preview: (cron: string, timezone: string) => post<{ next: string[] }>("/api/tasks/preview", { cron, timezone }),
   },
   alerts: {
     list: (status?: "open" | "resolved") => get<Items<Alert>>("/api/alerts", { status }),

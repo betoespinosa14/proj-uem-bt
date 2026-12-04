@@ -7,6 +7,28 @@ example, 2026.11.0 is the first release of November 2026. Each release is a git 
 report this version in the console. A build made between releases reports e.g. `2026.11.0-3-g60f25a5`: 3
 commits after 2026.11.0, at commit `60f25a5`.
 
+## 2026.12.1 (2026-12-04): Scheduled tasks: local time zones, schedule preview, skipped devices, last-run results
+
+Server and console; agents stay on 2026.11.51. Includes database migration 00014.
+
+### Added
+- **Each task has a time zone.** New tasks start in the browser's zone (for example Asia/Manila), so "Daily at
+  02:00" means 02:00 local time. Tasks created earlier keep UTC, which is how they always ran.
+- **Schedule preview** in the task dialog: the schedule in words, the next three run times, an error straight away
+  when the cron expression is wrong, and a warning when a task would run more than once an hour.
+- **Devices that can't run the script are skipped.** A script task only goes to devices whose OS has its shell
+  (PowerShell and cmd on Windows; zsh, bash and sh on macOS and Linux). The dialog says how many devices in the
+  target will be skipped, and Run now reports it.
+- **Last run results** in the table: succeeded, failed, waiting and skipped devices. Commands now record the task
+  that sent them.
+- **Filter and count in "Specific devices":** search by name, employee, group or OS, "N of M selected", Select all
+  and Clear, an OS icon on each device.
+
+### Changed
+- The Schedule, Cron and Time zone boxes line up.
+- Run now, Edit and Delete have hover labels; Delete turns red on hover.
+- The delete confirmation explains that past commands and audit entries are kept.
+
 ## 2026.12.0 (2026-12-04): Scripts: see where a script is used; search and shell filter
 
 Server and console; agents stay on 2026.11.51.

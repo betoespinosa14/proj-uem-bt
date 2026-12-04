@@ -2,8 +2,8 @@
 title: FAQ: Scheduled tasks
 section: FAQ
 order: 50
-summary: Scheduled tasks, cron expressions, why times are in UTC, holidays, targets and what happens to offline devices.
-reviewed: 2026-11-20
+summary: Scheduled tasks, cron expressions, time zones, holidays, targets, skipped devices and what happens to offline devices.
+reviewed: 2026-12-04
 ---
 
 ### What is a scheduled task?
@@ -24,6 +24,12 @@ Shut down, Send message, Update agent and Uninstall agent aren't offered as task
 
 All devices, one group, or a hand-picked list. The list is worked out **each time the task runs**, so devices that join a group later are included, and retired devices are left out.
 
+In the hand-picked list you can filter devices by name, employee, group or OS, and see how many are ticked.
+
+### What if a device can't run the task's script?
+
+It's **skipped**. A script only runs on the systems its shell exists on: PowerShell and cmd on Windows, zsh, bash and sh on macOS and Linux. So a zsh script on **All devices** runs on the Macs and Linux machines and leaves the Windows PCs out, rather than sending them a command that's bound to fail. The New task dialog says how many devices in the target will be skipped, and the result of each run shows the count. PowerShell on a Mac or Linux machine counts as skipped even if `pwsh` is installed there.
+
 ### How do I write the schedule?
 
 A standard 5-field cron expression: `minute hour day-of-month month day-of-week`. The console offers presets:
@@ -31,18 +37,18 @@ A standard 5-field cron expression: `minute hour day-of-month month day-of-week`
 | Preset | Cron |
 |---|---|
 | Every hour | `0 * * * *` |
-| Daily at 02:00 UTC | `0 2 * * *` |
-| Weekdays at 09:00 UTC | `0 9 * * 1-5` |
-| Sundays at 03:00 UTC | `0 3 * * 0` |
-| Monthly on the 1st | `0 0 1 * *` |
+| Daily at 02:00 | `0 2 * * *` |
+| Weekdays at 09:00 | `0 9 * * 1-5` |
+| Sundays at 03:00 | `0 3 * * 0` |
+| Monthly on the 1st at 00:00 | `0 0 1 * *` |
 
-Shortcuts like `@daily` and `@hourly` are accepted too. An invalid expression is rejected when you save.
+Shortcuts like `@daily` and `@hourly` are accepted too. As you type, the dialog shows the schedule in words (for example "Weekdays at 09:00") and the **next three run times**. If the expression is wrong it says so straight away and Save stays off. If the task would run more often than once an hour (for example `* * * * *`, every minute), an amber warning appears.
 
 ### What time zone are schedules in?
 
-**UTC**, always (`cron.WithLocation(time.UTC)`). Convert from local time yourself. For example, at UTC+8, 22:00 local time is `0 14 * * *`. There's no per-task time zone setting, and daylight saving time doesn't shift UTC schedules, so in places that use it the local run time moves by an hour twice a year.
+Each task has its own **time zone**, shown next to the cron box. A new task starts in your browser's zone (for example Asia/Manila), so `0 2 * * *` means 02:00 local time. You can switch it to UTC. The table shows each task's zone, and its next run in that zone. In places with daylight saving time, a task keeps its local time when the clocks change.
 
-The "Next" time in the table is shown in your browser's local time.
+Tasks created before 2026.12.1 keep **UTC**, because that's how they always ran. Edit the task to change its zone.
 
 ### Does it skip weekends and holidays?
 
@@ -56,7 +62,7 @@ Commands to them are **queued** and run when they reconnect. So a nightly reboot
 
 ### Can I run a task right away?
 
-Yes, **Run now** (the play button). It runs on the current targets and shows how many devices it went to. The run is recorded as `task.run` with you as the actor; scheduled runs show the `system` actor.
+Yes, **Run now** (the play button). It runs on the current targets and shows how many devices it went to, and how many were skipped. The run is recorded as `task.run` with you as the actor; scheduled runs show the `system` actor.
 
 ### Does a task use the latest version of its script?
 
@@ -72,7 +78,7 @@ Yes. Disabled tasks keep their settings and are skipped. The switch in the Enabl
 
 ### How do I see what a task did?
 
-The table shows the last and next run. Each run is in the audit log as `task.run` with the number of devices. Each command it sent is on the device's Commands tab, showing **Scheduler** where a person's email would be.
+The **Last run** column shows when it last ran and what happened: how many devices succeeded, failed or are still waiting (offline devices run it when they reconnect), and how many were skipped. For **Re-evaluate compliance** it shows how many devices were checked. Each run is in the audit log as `task.run` with the number of devices (and `skipped_wrong_os` when any were skipped). Each command it sent is on the device's Commands tab, showing **Scheduler** where a person's email would be.
 
 ### What's a good task to start with?
 

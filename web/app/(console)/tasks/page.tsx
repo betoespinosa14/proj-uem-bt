@@ -1,11 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Pencil, Play, Plus, Trash2 } from "lucide-react";
-import { api, qk, type Task, type TaskActionType, type TaskInput } from "@/lib/api";
+import { AlertTriangle, CalendarClock, Info, Pencil, Play, Plus, Search, Trash2, X } from "lucide-react";
+import {
+  api,
+  OS_SHELLS,
+  qk,
+  shellRunsOn,
+  type Device,
+  type Script,
+  type Task,
+  type TaskActionType,
+  type TaskInput,
+} from "@/lib/api";
+import { useDebounced } from "@/lib/hooks";
 import { useCan } from "@/lib/session";
-import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
+import { cn, osLabel, relativeTime, titleCase } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
@@ -15,15 +26,16 @@ import { TableSkeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Segmented } from "@/components/ui/tabs";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { EmptyState, ErrorState, PageHeader } from "@/components/common";
+import { EmptyState, ErrorState, OsIcon, PageHeader } from "@/components/common";
 import { toast } from "@/components/toast";
 
+/** Times are in the task's own time zone (shown next to the cron box). */
 const CRON_PRESETS = [
   { value: "0 * * * *", label: "Every hour" },
-  { value: "0 2 * * *", label: "Daily at 02:00 UTC" },
-  { value: "0 9 * * 1-5", label: "Weekdays at 09:00 UTC" },
-  { value: "0 3 * * 0", label: "Sundays at 03:00 UTC" },
-  { value: "0 0 1 * *", label: "Monthly on the 1st" },
+  { value: "0 2 * * *", label: "Daily at 02:00" },
+  { value: "0 9 * * 1-5", label: "Weekdays at 09:00" },
+  { value: "0 3 * * 0", label: "Sundays at 03:00" },
+  { value: "0 0 1 * *", label: "Monthly on the 1st at 00:00" },
 ];
 
 const ACTIONS: { value: TaskActionType; label: string }[] = [
@@ -34,8 +46,83 @@ const ACTIONS: { value: TaskActionType; label: string }[] = [
   { value: "lock", label: "Lock screen" },
 ];
 
-function describeCron(cron: string) {
-  return CRON_PRESETS.find((p) => p.value === cron)?.label ?? cron;
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const DESCRIPTORS: Record<string, string> = {
+  "@hourly": "Every hour at :00",
+  "@daily": "Every day at 00:00",
+  "@midnight": "Every day at 00:00",
+  "@weekly": "Sundays at 00:00",
+  "@monthly": "Day 1 of each month at 00:00",
+  "@yearly": "1 January at 00:00",
+  "@annually": "1 January at 00:00",
+};
+
+const browserZone = () => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+};
+
+const isNum = (s: string, max: number) => /^\d{1,2}$/.test(s) && Number(s) <= max;
+const pad = (s: string) => s.padStart(2, "0");
+
+/** A plain-words summary for common cron patterns, or null when the times list says it better. */
+function describeCron(cron: string): string | null {
+  const expr = cron.trim().replace(/\s+/g, " ");
+  if (DESCRIPTORS[expr]) return DESCRIPTORS[expr];
+  const f = expr.split(" ");
+  if (f.length !== 5) return null;
+  const [m, h, dom, mon, dow] = f as [string, string, string, string, string];
+  if (mon !== "*") return null;
+  if (expr === "* * * * *") return "Every minute";
+  const step = /^\*\/(\d+)$/.exec(m);
+  if (step && h === "*" && dom === "*" && dow === "*") return `Every ${step[1]} minutes`;
+  if (!isNum(m, 59)) return null;
+  if (h === "*" && dom === "*" && dow === "*") return `Every hour at :${pad(m)}`;
+  if (!isNum(h, 23)) return null;
+  const at = `${pad(h)}:${pad(m)}`;
+  if (dom === "*" && dow === "*") return `Every day at ${at}`;
+  if (dom === "*" && (dow === "1-5" || dow === "MON-FRI")) return `Weekdays at ${at}`;
+  if (dom === "*" && (dow === "0,6" || dow === "6,0")) return `Weekends at ${at}`;
+  if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) {
+    const days = dow.split(",").map((d) => DAYS[Number(d)] ?? d);
+    return `${days.length === 1 ? `${days[0]}s` : days.map((d) => d.slice(0, 3)).join(", ")} at ${at}`;
+  }
+  if (dow === "*" && isNum(dom, 31) && Number(dom) > 0) return `Day ${Number(dom)} of each month at ${at}`;
+  return null;
+}
+
+/** "Sat 5 Dec, 02:00" in the given zone. */
+function formatInZone(ts: string, timeZone: string) {
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      timeZone,
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  } catch {
+    return new Date(ts).toLocaleString();
+  }
+}
+
+function timeInZone(ts: string, timeZone: string) {
+  return new Date(ts).toLocaleTimeString(undefined, { timeZone, hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** "Windows", "macOS and Linux": the OSes that can run a shell. */
+function osesFor(shell: string) {
+  const names = Object.entries(OS_SHELLS)
+    .filter(([, shells]) => shells.includes(shell as never))
+    .map(([os]) => osLabel(os));
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? shell);
 }
 
 export default function TasksPage() {
@@ -49,9 +136,10 @@ export default function TasksPage() {
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: qk.tasks });
   const run = useMutation({
-    mutationFn: (id: string) => api.tasks.run(id) as Promise<{ devices: number }>,
-    onSuccess: (r) => {
-      toast.success("Task started", `Dispatched to ${r.devices} device${r.devices === 1 ? "" : "s"}.`);
+    mutationFn: (t: Task) => api.tasks.run(t.id),
+    onSuccess: (r, t) => {
+      const sent = t.action.type === "compliance_check" ? `Checked ${plural(r.devices, "device")}.` : `Sent to ${plural(r.devices, "device")}.`;
+      toast.success("Task started", r.skipped ? `${sent} ${plural(r.skipped, "device")} skipped: their OS can't run this script.` : sent);
       invalidate();
     },
     onError: (e) => toast.error("Couldn't run task", e),
@@ -74,7 +162,7 @@ export default function TasksPage() {
   const actionLabel = (t: Task) => {
     if (t.action.type === "run_script") {
       const s = scripts.data?.items.find((x) => x.id === t.action.payload.script_id);
-      return s ? `Script: ${s.name}` : "Run script";
+      return s ? `Script: ${s.name} (${s.shell})` : "Run script (script deleted)";
     }
     return ACTIONS.find((a) => a.value === t.action.type)?.label ?? titleCase(t.action.type);
   };
@@ -83,7 +171,7 @@ export default function TasksPage() {
       ? "All devices"
       : t.target.group_id
         ? `Group: ${groups.data?.items.find((g) => g.id === t.target.group_id)?.name ?? "…"}`
-        : `${t.target.device_ids.length} device${t.target.device_ids.length === 1 ? "" : "s"}`;
+        : plural(t.target.device_ids.length, "device");
 
   return (
     <>
@@ -113,9 +201,12 @@ export default function TasksPage() {
                   <TH>Task</TH>
                   <TH>Schedule</TH>
                   <TH className="hidden md:table-cell">Target</TH>
-                  <TH className="hidden lg:table-cell">Last / next run</TH>
+                  <TH className="hidden lg:table-cell">Last run</TH>
+                  <TH className="hidden sm:table-cell">Next run</TH>
                   <TH>Enabled</TH>
-                  <TH className="w-28" />
+                  <TH className="w-28">
+                    <span className="sr-only">Actions</span>
+                  </TH>
                 </TR>
               </THead>
               <TBody>
@@ -126,27 +217,46 @@ export default function TasksPage() {
                       <p className="text-xs text-muted-foreground">{actionLabel(t)}</p>
                     </TD>
                     <TD>
-                      <p className="text-sm">{describeCron(t.cron)}</p>
-                      <p className="font-mono text-xs text-muted-foreground">{t.cron}</p>
+                      <p className="text-sm">{describeCron(t.cron) ?? <span className="font-mono">{t.cron}</span>}</p>
+                      <p className="whitespace-nowrap text-xs text-muted-foreground">
+                        {describeCron(t.cron) && <span className="font-mono">{t.cron} · </span>}
+                        {t.timezone}
+                      </p>
                     </TD>
-                    <TD className="hidden md:table-cell">{targetLabel(t)}</TD>
-                    <TD className="hidden text-xs text-muted-foreground lg:table-cell">
-                      <p>Last: {t.last_run_at ? relativeTime(t.last_run_at) : "never"}</p>
-                      <p>Next: {t.next_run_at ? formatDateTime(t.next_run_at) : "—"}</p>
+                    <TD className="hidden whitespace-nowrap md:table-cell">{targetLabel(t)}</TD>
+                    <TD className="hidden text-xs lg:table-cell">
+                      <LastRun task={t} />
+                    </TD>
+                    <TD className="hidden whitespace-nowrap text-xs text-muted-foreground sm:table-cell">
+                      {t.enabled && t.next_run_at ? formatInZone(t.next_run_at, t.timezone) : t.enabled ? "—" : "Paused"}
                     </TD>
                     <TD>
                       <Switch checked={t.enabled} disabled={!can("tasks.write")} onCheckedChange={() => toggle.mutate(t)} aria-label={`Enable ${t.name}`} />
                     </TD>
                     <TD>
                       {can("tasks.write") && (
-                        <div className="flex justify-end gap-1">
-                          <Button variant="ghost" size="icon-sm" onClick={() => run.mutate(t.id)} aria-label={`Run ${t.name} now`} title="Run now">
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => run.mutate(t)}
+                            loading={run.isPending && run.variables?.id === t.id}
+                            aria-label={`Run ${t.name} now`}
+                            title="Run now"
+                          >
                             <Play />
                           </Button>
-                          <Button variant="ghost" size="icon-sm" onClick={() => setEditing(t)} aria-label={`Edit ${t.name}`}>
+                          <Button variant="ghost" size="icon-sm" onClick={() => setEditing(t)} aria-label={`Edit ${t.name}`} title="Edit task">
                             <Pencil />
                           </Button>
-                          <Button variant="ghost" size="icon-sm" onClick={() => setDeleting(t)} aria-label={`Delete ${t.name}`}>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => setDeleting(t)}
+                            aria-label={`Delete ${t.name}`}
+                            title="Delete task"
+                            className="hover:text-destructive"
+                          >
                             <Trash2 />
                           </Button>
                         </div>
@@ -164,6 +274,7 @@ export default function TasksPage() {
         open={!!deleting}
         onOpenChange={(o) => !o && setDeleting(null)}
         title={`Delete "${deleting?.name}"?`}
+        description="It won't run again. Commands it already sent stay in each device's history, and the audit log keeps its runs."
         confirmLabel="Delete task"
         loading={remove.isPending}
         onConfirm={() => deleting && remove.mutate(deleting.id)}
@@ -172,13 +283,48 @@ export default function TasksPage() {
   );
 }
 
+/** "Ran 2h ago" plus what happened: succeeded / failed / waiting / skipped. */
+function LastRun({ task: t }: { task: Task }) {
+  if (!t.last_run_at) return <span className="text-muted-foreground">Never run</span>;
+  const r = t.last_run;
+  const parts: { text: string; className?: string }[] = [];
+  if (r) {
+    if (t.action.type === "compliance_check") {
+      parts.push({ text: `Checked ${plural(r.devices, "device")}` });
+    } else {
+      if (r.succeeded) parts.push({ text: `${r.succeeded} succeeded`, className: "text-success" });
+      if (r.failed) parts.push({ text: `${r.failed} failed`, className: "font-medium text-destructive" });
+      if (r.pending) parts.push({ text: `${r.pending} waiting` });
+      if (!r.devices) parts.push({ text: "Sent to no devices" });
+    }
+    if (r.skipped) parts.push({ text: `${r.skipped} skipped`, className: "text-muted-foreground" });
+  }
+  return (
+    <div title={r?.skipped ? `${plural(r.skipped, "device")} skipped: their OS can't run this script.` : undefined}>
+      <p className="text-muted-foreground">Ran {relativeTime(t.last_run_at)}</p>
+      {parts.length > 0 && (
+        <p>
+          {parts.map((p, i) => (
+            <span key={p.text} className="whitespace-nowrap">
+              {i > 0 && <span className="text-muted-foreground"> · </span>}
+              <span className={p.className}>{p.text}</span>
+            </span>
+          ))}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void }) {
   const qc = useQueryClient();
   const scripts = useQuery({ queryKey: qk.scripts, queryFn: api.scripts.list });
   const groups = useQuery({ queryKey: qk.groups, queryFn: api.groups.list });
   const devices = useQuery({ queryKey: qk.devices({}), queryFn: () => api.devices.list({}) });
+  const localZone = useMemo(browserZone, []);
   const [name, setName] = useState(task?.name ?? "");
   const [cron, setCron] = useState(task?.cron ?? "0 2 * * *");
+  const [timezone, setTimezone] = useState(task?.timezone ?? localZone);
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
   const [actionType, setActionType] = useState<TaskActionType>(task?.action.type ?? "run_script");
   const [scriptId, setScriptId] = useState(typeof task?.action.payload.script_id === "string" ? task.action.payload.script_id : "");
@@ -187,11 +333,37 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
   const [groupId, setGroupId] = useState(task?.target.group_id ?? "");
   const [deviceIds, setDeviceIds] = useState<string[]>(task?.target.device_ids ?? []);
 
+  const zoneOptions = [...new Set([localZone, "UTC", timezone])].map((z) => ({
+    value: z,
+    label: z === localZone && z !== "UTC" ? `${z} (local)` : z,
+  }));
+
+  const debouncedCron = useDebounced(cron.trim(), 300);
+  const preview = useQuery({
+    queryKey: ["taskPreview", debouncedCron, timezone],
+    queryFn: () => api.tasks.preview(debouncedCron, timezone),
+    enabled: debouncedCron !== "",
+    retry: false,
+    staleTime: 30_000,
+  });
+  const previewSettled = debouncedCron === cron.trim() && !preview.isFetching;
+  const cronInvalid = previewSettled && preview.isError;
+
+  const script = actionType === "run_script" ? scripts.data?.items.find((s) => s.id === scriptId) : undefined;
+  const allDevices = devices.data?.items ?? [];
+  const targeted =
+    targetKind === "all"
+      ? allDevices
+      : targetKind === "group"
+        ? allDevices.filter((d) => groupId && d.group_id === groupId)
+        : allDevices.filter((d) => deviceIds.includes(d.id));
+
   const save = useMutation({
     mutationFn: () => {
       const body: TaskInput = {
         name,
-        cron,
+        cron: cron.trim(),
+        timezone,
         enabled,
         action: { type: actionType, payload: actionType === "run_script" ? { script_id: scriptId } : {} },
         target: {
@@ -213,6 +385,7 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
   const valid =
     name.trim() &&
     cron.trim() &&
+    !cronInvalid &&
     (actionType !== "run_script" || scriptId) &&
     (targetKind !== "group" || groupId) &&
     (targetKind !== "devices" || deviceIds.length > 0);
@@ -238,21 +411,43 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
         <Field label="Name" htmlFor="tname">
           <Input id="tname" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Nightly compliance check" />
         </Field>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Schedule" htmlFor="tpreset">
-            <Select
-              id="tpreset"
-              value={CRON_PRESETS.some((p) => p.value === cron) ? cron : ""}
-              onValueChange={(v) => v && setCron(v)}
-              placeholder="Custom"
-              options={CRON_PRESETS}
-            />
-          </Field>
-          <Field label="Cron expression (UTC)" htmlFor="tcron" hint="minute hour day month weekday">
-            <Input id="tcron" className="font-mono" value={cron} onChange={(e) => setCron(e.target.value)} />
-          </Field>
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-[1fr_1fr_11rem]">
+            <Field label="Schedule" htmlFor="tpreset">
+              <Select
+                id="tpreset"
+                value={CRON_PRESETS.some((p) => p.value === cron.trim()) ? cron.trim() : ""}
+                onValueChange={(v) => v && setCron(v)}
+                placeholder="Custom"
+                options={CRON_PRESETS}
+              />
+            </Field>
+            <Field label="Cron expression" htmlFor="tcron">
+              <Input
+                id="tcron"
+                className="font-mono"
+                value={cron}
+                onChange={(e) => setCron(e.target.value)}
+                aria-invalid={cronInvalid || undefined}
+                aria-describedby="tcron-preview"
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </Field>
+            <Field label="Time zone" htmlFor="ttz">
+              <Select id="ttz" value={timezone} onValueChange={(v) => v && setTimezone(v)} options={zoneOptions} />
+            </Field>
+          </div>
+          <SchedulePreview
+            id="tcron-preview"
+            cron={cron.trim()}
+            timezone={timezone}
+            localZone={localZone}
+            next={previewSettled && !preview.isError ? preview.data?.next : undefined}
+            error={cronInvalid ? preview.error : null}
+          />
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
           <Field label="Action" htmlFor="taction">
             <Select id="taction" value={actionType} onValueChange={(v) => setActionType(v as TaskActionType)} options={ACTIONS} />
           </Field>
@@ -290,24 +485,198 @@ function TaskDialog({ task, onClose }: { task: Task | null; onClose: () => void 
             />
           )}
           {targetKind === "devices" && (
-            <div className="mt-3 max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-              {(devices.data?.items ?? []).map((d) => (
-                <label key={d.id} className="flex items-center gap-2 rounded px-1 py-0.5 text-sm hover:bg-muted">
-                  <Checkbox
-                    checked={deviceIds.includes(d.id)}
-                    onChange={(e) => setDeviceIds((xs) => (e.target.checked ? [...xs, d.id] : xs.filter((x) => x !== d.id)))}
-                  />
-                  {d.name}
-                </label>
-              ))}
-              {devices.data?.items.length === 0 && <p className="text-sm text-muted-foreground">No devices enrolled.</p>}
-            </div>
+            <DevicePicker devices={allDevices} loading={devices.isLoading} selected={deviceIds} onChange={setDeviceIds} script={script} />
           )}
+          {script && <ShellNote script={script} targeted={targeted} />}
         </div>
         <label className="flex items-center gap-3 text-sm">
           <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Task enabled" /> Enabled
         </label>
       </div>
     </Dialog>
+  );
+}
+
+/** Plain-words summary and the next run times, or why the expression is wrong. */
+function SchedulePreview({
+  id,
+  cron,
+  timezone,
+  localZone,
+  next,
+  error,
+}: {
+  id: string;
+  cron: string;
+  timezone: string;
+  localZone: string;
+  next: string[] | undefined;
+  error: unknown;
+}) {
+  if (!cron) {
+    return (
+      <p id={id} className="text-xs text-muted-foreground">
+        Five fields: minute hour day month weekday.
+      </p>
+    );
+  }
+  if (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return (
+      <p id={id} className="flex items-start gap-1.5 text-xs text-destructive" role="alert">
+        <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
+        <span>
+          {msg.replace(/^invalid cron expression: /i, "This schedule isn't valid: ")}. Use five fields: minute hour day month weekday.
+        </span>
+      </p>
+    );
+  }
+  const summary = describeCron(cron);
+  const gapMin = next?.[0] && next[1] ? Math.round((Date.parse(next[1]) - Date.parse(next[0])) / 60000) : null;
+  const frequent = gapMin != null && gapMin < 60;
+  const otherZone = timezone !== localZone;
+  return (
+    <div id={id} className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs" aria-live="polite">
+      <p>
+        <span className="font-medium">{summary ?? "Custom schedule"}</span>
+        <span className="text-muted-foreground"> ({timezone})</span>
+      </p>
+      <p className="mt-0.5 text-muted-foreground">
+        {next ? (
+          next.length ? (
+            <>
+              Next runs: {next.map((n) => formatInZone(n, timezone)).join(" · ")}
+              {otherZone && next[0] && (
+                <>
+                  {" "}
+                  · first one is {timeInZone(next[0], localZone)} in {localZone}
+                </>
+              )}
+            </>
+          ) : (
+            "This schedule never runs."
+          )
+        ) : (
+          "Working out the next runs…"
+        )}
+      </p>
+      {frequent && (
+        <p className="mt-1 flex items-center gap-1.5 font-medium text-warning">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          Runs {gapMin === 1 ? "every minute" : `every ${gapMin} minutes`}. Check that this is what you want.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Which targeted devices will be skipped because their OS can't run the script's shell. */
+function ShellNote({ script, targeted }: { script: Script; targeted: Device[] }) {
+  const skipped = targeted.filter((d) => !shellRunsOn(script.shell, d.os_family));
+  if (!targeted.length || !skipped.length) return null;
+  const none = skipped.length === targeted.length;
+  const skippedOs = [...new Set(skipped.map((d) => osLabel(d.os_family)))].join(" and ");
+  return (
+    <p className={cn("mt-2 flex items-start gap-1.5 text-xs", none ? "text-warning" : "text-muted-foreground")}>
+      {none ? <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> : <Info className="mt-px h-3.5 w-3.5 shrink-0" />}
+      <span>
+        This {script.shell} script runs on {osesFor(script.shell)} only.{" "}
+        {none
+          ? `None of the ${plural(targeted.length, "device")} in this target can run it, so it would do nothing.`
+          : `${plural(skipped.length, `${skippedOs} device`)} in this target will be skipped.`}
+      </span>
+    </p>
+  );
+}
+
+function DevicePicker({
+  devices,
+  loading,
+  selected,
+  onChange,
+  script,
+}: {
+  devices: Device[];
+  loading: boolean;
+  selected: string[];
+  onChange: (ids: string[]) => void;
+  script?: Script;
+}) {
+  const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
+  const shown = needle
+    ? devices.filter((d) =>
+        [d.name, d.hostname, d.employee_name, d.group_name ?? "", osLabel(d.os_family)].some((v) => v?.toLowerCase().includes(needle)),
+      )
+    : devices;
+  const sel = new Set(selected);
+  const allShownSelected = shown.length > 0 && shown.every((d) => sel.has(d.id));
+  return (
+    <div className="mt-3 rounded-md border border-border">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border p-2">
+        <div className="relative min-w-40 flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && q) {
+                e.stopPropagation();
+                setQ("");
+              }
+            }}
+            placeholder="Filter devices"
+            aria-label="Filter devices"
+            className="h-8 pl-8 pr-8 text-sm"
+          />
+          {q && (
+            <button
+              type="button"
+              onClick={() => setQ("")}
+              aria-label="Clear filter"
+              title="Clear filter (Esc)"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+        <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">
+          {selected.length} of {devices.length} selected
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={!shown.length || allShownSelected}
+          onClick={() => onChange([...new Set([...selected, ...shown.map((d) => d.id)])])}
+        >
+          {needle ? "Select shown" : "Select all"}
+        </Button>
+        <Button variant="ghost" size="sm" disabled={!selected.length} onClick={() => onChange([])}>
+          Clear
+        </Button>
+      </div>
+      <div className="max-h-56 space-y-0.5 overflow-y-auto p-2">
+        {shown.map((d) => {
+          const wrongOs = script && !shellRunsOn(script.shell, d.os_family);
+          return (
+            <label key={d.id} className="flex items-center gap-2 rounded px-1 py-1 text-sm hover:bg-muted">
+              <Checkbox
+                checked={sel.has(d.id)}
+                onChange={(e) => onChange(e.target.checked ? [...selected, d.id] : selected.filter((x) => x !== d.id))}
+              />
+              <OsIcon os={d.os_family} className={cn(wrongOs && "opacity-50")} />
+              <span className={cn("min-w-0 flex-1 truncate", wrongOs && "text-muted-foreground")}>{d.name}</span>
+              {wrongOs && <span className="shrink-0 text-xs text-muted-foreground">skipped: can&apos;t run {script.shell}</span>}
+            </label>
+          );
+        })}
+        {loading && <p className="px-1 text-sm text-muted-foreground">Loading devices…</p>}
+        {!loading && devices.length === 0 && <p className="px-1 text-sm text-muted-foreground">No devices enrolled.</p>}
+        {!loading && devices.length > 0 && shown.length === 0 && (
+          <p className="px-1 text-sm text-muted-foreground">No devices match &ldquo;{q.trim()}&rdquo;.</p>
+        )}
+      </div>
+    </div>
   );
 }

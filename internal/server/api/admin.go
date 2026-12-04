@@ -517,7 +517,9 @@ func (s *Server) evaluateAll(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) withNextRun(t store.Task) store.Task {
 	if t.Enabled {
-		t.NextRunAt = s.sched.NextRun(t.ID)
+		if next, err := scheduler.NextRuns(t.Cron, t.Timezone, time.Now(), 1); err == nil && len(next) == 1 {
+			t.NextRunAt = &next[0]
+		}
 	}
 	return t
 }
@@ -531,11 +533,12 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 type taskRequest struct {
-	Name    *string           `json:"name"`
-	Enabled *bool             `json:"enabled"`
-	Cron    *string           `json:"cron"`
-	Target  *store.TaskTarget `json:"target"`
-	Action  *store.TaskAction `json:"action"`
+	Name     *string           `json:"name"`
+	Enabled  *bool             `json:"enabled"`
+	Cron     *string           `json:"cron"`
+	Timezone *string           `json:"timezone"`
+	Target   *store.TaskTarget `json:"target"`
+	Action   *store.TaskAction `json:"action"`
 }
 
 func (s *Server) applyTask(r *http.Request, req taskRequest, t *store.Task) error {
@@ -547,6 +550,12 @@ func (s *Server) applyTask(r *http.Request, req taskRequest, t *store.Task) erro
 	}
 	if req.Cron != nil {
 		t.Cron = strings.TrimSpace(*req.Cron)
+	}
+	if req.Timezone != nil {
+		t.Timezone = strings.TrimSpace(*req.Timezone)
+	}
+	if t.Timezone == "" {
+		t.Timezone = "UTC"
 	}
 	if req.Target != nil {
 		t.Target = *req.Target
@@ -561,6 +570,9 @@ func (s *Server) applyTask(r *http.Request, req taskRequest, t *store.Task) erro
 		return badRequest("name is required")
 	}
 	if err := scheduler.ValidateCron(t.Cron); err != nil {
+		return badRequest(err.Error())
+	}
+	if err := scheduler.ValidateTimezone(t.Timezone); err != nil {
 		return badRequest(err.Error())
 	}
 	switch {
@@ -659,12 +671,31 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	n, err := s.sched.Run(r.Context(), t, s.actor(r))
+	res, err := s.sched.Run(r.Context(), t, s.actor(r))
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"devices": n})
+	writeJSON(w, http.StatusOK, res)
+}
+
+// previewTask checks a schedule and returns its next run times, so the
+// console can show when a task will run before it is saved.
+func (s *Server) previewTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Cron     string `json:"cron"`
+		Timezone string `json:"timezone"`
+	}
+	if err := decode(r, &req); err != nil {
+		fail(w, err)
+		return
+	}
+	next, err := scheduler.NextRuns(strings.TrimSpace(req.Cron), strings.TrimSpace(req.Timezone), time.Now(), 3)
+	if err != nil {
+		fail(w, badRequest(err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"next": next})
 }
 
 // ---- Alerts ----

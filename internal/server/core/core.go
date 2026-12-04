@@ -67,6 +67,23 @@ func (c *Core) publishCommand(cmd store.Command) {
 
 var validShells = []string{"bash", "sh", "zsh", "powershell", "cmd"}
 
+// osShells lists the shells the agent runs on each OS (internal/agent/exec):
+// no bash/sh/zsh on Windows, no cmd elsewhere. PowerShell on macOS/Linux needs
+// pwsh installed, so it is not counted as available there. The console keeps
+// the same table (OS_SHELLS in web/lib/api.ts).
+var osShells = map[string][]string{
+	"windows": {"powershell", "cmd"},
+	"macos":   {"zsh", "bash", "sh"},
+	"linux":   {"bash", "sh", "zsh"},
+}
+
+// ShellRunsOn reports whether a script in this shell can run on a device of
+// this OS family. Unknown OS families are given the benefit of the doubt.
+func ShellRunsOn(shell, osFamily string) bool {
+	list, ok := osShells[osFamily]
+	return !ok || slices.Contains(list, shell)
+}
+
 // ResolvePayload validates a command and normalizes its payload. Library
 // scripts are inlined so the command row records exactly what ran, even if
 // the script is edited later.

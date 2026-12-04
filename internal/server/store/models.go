@@ -225,16 +225,30 @@ type TaskAction struct {
 }
 
 type Task struct {
-	ID        string     `json:"id"`
-	OrgID     string     `json:"-"`
-	Name      string     `json:"name"`
-	Enabled   bool       `json:"enabled"`
-	Cron      string     `json:"cron"`
-	Target    TaskTarget `json:"target"`
-	Action    TaskAction `json:"action"`
-	LastRunAt *time.Time `json:"last_run_at"`
-	NextRunAt *time.Time `json:"next_run_at"`
-	CreatedAt time.Time  `json:"created_at"`
+	ID        string       `json:"id"`
+	OrgID     string       `json:"-"`
+	Name      string       `json:"name"`
+	Enabled   bool         `json:"enabled"`
+	Cron      string       `json:"cron"`
+	Timezone  string       `json:"timezone"`
+	Target    TaskTarget   `json:"target"`
+	Action    TaskAction   `json:"action"`
+	LastRunAt *time.Time   `json:"last_run_at"`
+	LastRun   *TaskLastRun `json:"last_run"`
+	NextRunAt *time.Time   `json:"next_run_at"`
+	CreatedAt time.Time    `json:"created_at"`
+}
+
+// TaskLastRun is what the most recent run of a task did. Devices is how many
+// it was sent to (or checked, for compliance checks), Skipped how many were
+// left out because their OS can't run the script's shell. The status counts
+// come from the commands that run created.
+type TaskLastRun struct {
+	Devices   int `json:"devices"`
+	Skipped   int `json:"skipped"`
+	Succeeded int `json:"succeeded"`
+	Failed    int `json:"failed"`
+	Pending   int `json:"pending"`
 }
 
 type Alert struct {

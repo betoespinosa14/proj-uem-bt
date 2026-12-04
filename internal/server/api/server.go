@@ -149,6 +149,7 @@ func (s *Server) Handler() http.Handler {
 
 			r.Get("/tasks", s.listTasks)
 			r.With(s.perm(auth.PermTasksWrite)).Post("/tasks", s.createTask)
+			r.With(s.perm(auth.PermTasksWrite)).Post("/tasks/preview", s.previewTask)
 			r.With(s.perm(auth.PermTasksWrite)).Patch("/tasks/{id}", s.updateTask)
 			r.With(s.perm(auth.PermTasksWrite)).Delete("/tasks/{id}", s.deleteTask)
 			r.With(s.perm(auth.PermTasksWrite)).Post("/tasks/{id}/run", s.runTask)

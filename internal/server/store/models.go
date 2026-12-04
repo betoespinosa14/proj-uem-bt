@@ -141,11 +141,11 @@ type Command struct {
 }
 
 type Script struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Description    string    `json:"description"`
-	Shell          string    `json:"shell"`
-	Body           string    `json:"body"`
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Description    string      `json:"description"`
+	Shell          string      `json:"shell"`
+	Body           string      `json:"body"`
 	TimeoutSeconds int         `json:"timeout_seconds"`
 	CreatedAt      time.Time   `json:"created_at"`
 	UpdatedAt      time.Time   `json:"updated_at"`

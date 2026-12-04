@@ -7,7 +7,7 @@ example, 2026.11.0 is the first release of November 2026. Each release is a git 
 report this version in the console. A build made between releases reports e.g. `2026.11.0-3-g60f25a5`: 3
 commits after 2026.11.0, at commit `60f25a5`.
 
-## 2026.11.56 (2026-12-04): Scripts: see where a script is used; search and shell filter
+## 2026.12.0 (2026-12-04): Scripts: see where a script is used; search and shell filter
 
 Server and console; agents stay on 2026.11.51.
 
